@@ -13,4 +13,4 @@ An empirical, spatial, and inferential analysis investigating the global female 
 ## Tech Stack
 - **Language:** R
 - **Publishing Engine:** Quarto (`.qmd`)
-- **Key Libraries:** `tidyverse`, `wbstats`, `ggrepel`, `plotly`, `knitr`
+- **Key Libraries:** `tidyverse`, `wbstats`, `ggrepel`, `plotly`, `knitr`, `rstatix`, `cowplot`
