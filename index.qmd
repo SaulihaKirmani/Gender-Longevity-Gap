@@ -1,0 +1,584 @@
+---
+title: "The Gender Longevity Gap: A Global Statistical Analysis"
+author: Sauliha Kirmani
+date: today
+format:
+  html:
+    theme: flatly
+    toc: true
+    code-fold: true
+    smooth-scroll: true
+    embed-resources: true
+editor: visual
+execute:
+  warning: false
+  message: false
+---
+
+### Key findings
+
+- Women's estimated life expectancy is higher than men's in all 204 countries in the main sample (2023); the average gap is about 5.2 years.
+
+- The gap differs across World Bank income tiers (Kruskal–Wallis p = 0.0008, a moderate effect), mainly because upper-middle-income countries stand out.
+
+- Six global outliers, flagged with Tukey's 1.5 × IQR rule, span three income tiers.
+
+- Excluding the six outliers, or adding back 13 countries without GDP data, leaves the core conclusions unchanged
+
+# 1. Introduction: From Internet Memes to Demographic Reality
+
+## 1.1 The Spark: "Why Women Live Longer Than Men"
+
+![](images/women%20live%20longer1.jpg)
+
+If you have spent any time scrolling through social media over the past few years, you have almost certainly encountered the viral **"Why Women Live Longer Than Men"** meme template.
+
+Typically featuring a photo or video of men engaging in absurdly hazardous DIY projects, reckless stunts, or hilariously ill-advised workarounds, these memes play on a widely accepted cultural trope: *men do foolish things, and therefore, men die younger.*
+
+While these internet clips are undeniably hilarious, they pose a genuine scientific question: **Is it statistically true on a global scale that women live longer than men?**
+
+What begins as viral humor touches on a real demographic question. Does the female longevity advantage hold in every corner of the world? And if it does, is it roughly the same size everywhere, or do different countries tell a different tale?
+
+This curiosity sparked my study. Moving past the internet memes, this project uses global data and formal statistical methods to evaluate whether women truly outlive men and quantify how wide that gap is. It measures the size and variation of the gap and does not attempt to explain its causes.
+
+## 1.2 Problem Statement
+
+To avoid relying on anecdotal assumptions, this study addresses these central empirical problems:
+
+1\. Establishing whether women's life expectancy is higher than men's across countries, and by how much.
+
+2\. Evaluating how much the female longevity advantage varies across countries and across World Bank income classifications.
+
+## 1.3 Research Questions & Objectives
+
+To answer these problems, the study is organized around two core research questions and matching analytical objectives:
+
+| Research Question (RQ) | Research Objective (RO) | Primary Methodology |
+|:-----------------------|:-----------------------|:-----------------------|
+| **RQ1:** Is female life expectancy statistically significantly higher than male life expectancy globally? | **RO1:** Test whether the average female-male gap is greater than zero, establish its direction and how consistent it is across countries. | Paired t-test / Wilcoxon Signed-Rank Test |
+| **RQ2:** Does the size of this longevity gap vary significantly across countries and income tiers? | **RO2:** Quantify and visualize variation in the longevity gap ($\Delta_i$) across countries, identify extreme countries, and test whether the gap differs across World Bank income tiers. | Choropleth Map, Tukey's outlier rule with a sensitivity check; Kruskal-Wallis test with Dunn's post-hoc comparisons |
+
+## 1.4 Formal Statistical Hypotheses
+
+To execute **RO1**, a single directional hypothesis is tested, since the question is whether women live longer than men. Because the direction is specified in advance, a one-sided test is used:
+
+$$H_{0}: \mu_{\text{Female}} - \mu_{\text{Male}} \le 0 \quad \text{vs.} \quad H_{1}: \mu_{\text{Female}} - \mu_{\text{Male}} > 0$$
+
+The paired t-test addresses this hypothesis for the mean gap. The Wilcoxon signed-rank test examines the same question without assuming the gaps are normally distributed, by testing whether the paired differences are centered above zero. Two-sided p-values would be twice as large and would not change any conclusion.
+
+To execute **RO2**, the gap is compared across the four World Bank income tiers with a Kruskal–Wallis test, followed by Dunn's pairwise comparisons:
+
+$$
+\begin{aligned}
+H_{0}: &\ \text{The distribution of } \Delta_i \text{ is identical across all four income tiers} \\
+H_{1}: &\ \text{At least one income tier differs in location/median}
+\end{aligned}
+$$
+
+This test is not directional: it can show that the tiers differ, but not that the gap rises or falls with income.
+
+### Operational Metric: The Absolute Longevity Gap ($\Delta_i$)
+
+For any given country i, the main variable of analysis is defined as: $$\Delta_i = \text{LifeExp}_{\text{Female}, i} - \text{LifeExp}_{\text{Male}, i}$$
+
+# 2. Data Strategy & Ingestion
+
+To ensure reproducibility, data are pulled from the **World Bank World Development Indicators (WDI)** API using the `wbstats` package. Three indicators are used, all for the year 2023: female life expectancy at birth (SP.DYN.LE00.FE.IN), male life expectancy at birth (SP.DYN.LE00.MA.IN) and GDP per capita in current US dollars (NY.GDP.PCAP.CD). The World Bank's life expectancy series comes from the UN's World Population Prospects, and 2023 is the latest year that the 2024 revision treats as an estimate (later years are projections), so a single year is used for every country. Only countries with all three indicators available are kept, which gives 204 countries; regional aggregates are excluded. Thirteen countries and territories with no 2023 GDP per capita figure are therefore left out of the main sample: American Samoa, Cuba, Eritrea, Gibraltar, Guam, Saint Martin (French part), the Northern Mariana Islands, North Korea, South Sudan, Syria, the British Virgin Islands, the US Virgin Islands and Yemen. GDP per capita is not used in the analysis itself, so Section 4.2 shows the results with these 13 added back.
+
+```{r data-ingestion, message=FALSE, warning=FALSE}
+library(tidyverse)
+library(wbstats)
+library(rstatix)
+library(plotly)
+library(cowplot)
+library(knitr)
+library(ggrepel)
+
+# 1. Fetch geographic & income metadata directly from wbstats metadata table
+meta_clean <- wb_countries() %>%
+  select(iso3c, region, income_level_raw = income_level)
+
+# 2. Define the three indicators
+wb_indicators <- c(
+  female_lexp = "SP.DYN.LE00.FE.IN", 
+  male_lexp   = "SP.DYN.LE00.MA.IN", 
+  gdp_pc      = "NY.GDP.PCAP.CD"
+)
+
+# 3. Pull 2023 data for all countries
+raw_wb_data <- wb_data(wb_indicators, start_date = 2023, end_date = 2023, return_wide = TRUE)
+
+# 4. Keep countries with complete data, join region and income group, compute the gap
+clean_df <- raw_wb_data %>%
+  filter(!is.na(female_lexp) & !is.na(male_lexp) & !is.na(gdp_pc)) %>%
+  select(-any_of(c("region", "income", "income_group", "income_level"))) %>%
+  left_join(meta_clean, by = "iso3c") %>%
+  filter(
+    !is.na(region), 
+    region != "Aggregates", 
+    country != "World", 
+    !is.na(income_level_raw), 
+    income_level_raw != "Aggregates",
+    income_level_raw != "Not classified"
+  ) %>%
+  mutate(
+    longevity_gap = female_lexp - male_lexp,
+    income_level = factor(income_level_raw, levels = c("Low income", "Lower middle income", "Upper middle income", "High income"))
+  ) %>%
+  select(country, iso3c, region, income_level, date, female_lexp, male_lexp, longevity_gap, gdp_pc)
+```
+
+Hypothesis testing requires assessing the underlying distribution of the data, because the distribution determines which statistical tests can be applied: parametric tests are used for data that follow a normal distribution, and non-parametric tests are used otherwise. (This is a vast subject, with researchers sometimes choosing to transform data where suitable, but this project works with the underlying distribution of the data as it is.)
+
+### 2.1 Female Longevity Advantage Around The World
+
+The following choropleth map shows how many more years women live than men in each country (2023 estimates). The advantage for any country can be checked by hovering the mouse over it. This is an interactive map, so feel free to explore it.
+
+```{r}
+map_data <- clean_df %>%
+  mutate(hover = paste0("<b>", country, "</b><br>",
+                        "Region: ", region, "<br>",
+                        "Income: ", income_level, "<br>",
+                        "Female LExp: ", round(female_lexp, 1), " yrs<br>",
+                        "Male LExp: ", round(male_lexp, 1), " yrs<br>",
+                        "Longevity Gap: ", round(longevity_gap, 2), " yrs"))
+
+plot_geo(map_data) %>%
+  add_trace(
+    type = "choropleth",
+    z = ~longevity_gap,
+    locations = ~iso3c,
+    colorscale = "Viridis",
+    text = ~hover,
+    hoverinfo = "text",
+    marker = list(line = list(color = "white", width = 0.4))
+  ) %>%
+  colorbar(title = "Gap (Years)") %>%
+  layout(
+    title = "Global Female Longevity Advantage (Years)",
+    geo = list(showframe = FALSE, showcoastlines = TRUE,
+               projection = list(type = "natural earth"))
+  )
+```
+
+### 2.2 Checking for Normality
+
+The fastest way to look for normality is using plots.
+
+```{r vis-normality, fig.width=10, fig.height=4, warning=FALSE}
+p1 <- ggplot(clean_df, aes(x = longevity_gap)) +
+  geom_density(fill = "#2c3e50", alpha = 0.6, color = "#2c3e50") +
+  geom_vline(aes(xintercept = mean(longevity_gap)), color = "#e74c3c", linetype   = "dashed", size = 1) +
+  geom_vline(aes(xintercept = median(longevity_gap)), color = "#2980b9",      linetype = "dotted", size = 1) +
+  theme_minimal() +
+  labs(
+    title = "Density of Longevity Gap (Δ)",
+    subtitle = "Red Dashed = Mean | Blue Dotted = Median",
+    x = "Longevity Gap (Years)", y = "Density"
+  )
+
+p2 <- ggplot(clean_df, aes(sample = longevity_gap)) +
+  stat_qq(color = "#34495e", alpha = 0.7) +
+  stat_qq_line(color = "#e74c3c", size = 1) +
+  theme_minimal() +
+  labs(title = "Normal Q-Q Plot", x = "Theoretical Quantiles", y = "Sample Quantiles")
+
+plot_grid(p1, p2, ncol = 2)
+```
+
+The density plot shows how the gap is spread across the 204 countries. The distribution is right-skewed: the mean (5.19 years) sits just above the median (5.00), the standard deviation is 1.93 years, and a long tail runs out to 13.3 years in Ukraine, while the smallest gap is 0.4 years in Togo. The Normal Q-Q plot confirms this: the points follow the reference line through the middle of the distribution but curve above it in the upper tail, so the gaps are not normally distributed (the Shapiro–Wilk test in Section 3 formalises this).
+
+# 3. Hypothesis Testing
+
+Having established through the visual diagnostics that the distribution of the longevity gap is clearly right-skewed, we proceed to formal hypothesis testing. To ensure methodological rigour, a dual testing framework is employed: a parametric paired t-test and a non-parametric Wilcoxon signed-rank test.
+
+```{r statistical-testing-ro1-ro2, message=FALSE, warning=FALSE}
+
+# ==========================================
+# 1. RO1: GLOBAL HYPOTHESIS TESTING
+# ==========================================
+
+# A. Standard Shapiro-Wilk Test (Base R)
+shapiro_res <- shapiro.test(clean_df$longevity_gap)
+
+# B. Paired t-test (Base R)
+t_out <- t.test(clean_df$female_lexp, clean_df$male_lexp, paired = TRUE, alternative = "greater")
+
+# C. Wilcoxon Signed-Rank Test (Base R)
+wilcox_out <- wilcox.test(clean_df$female_lexp, clean_df$male_lexp, paired = TRUE, alternative = "greater")
+
+# D. Effect Size Calculation (Cohen's d)
+mean_diff   <- mean(clean_df$longevity_gap, na.rm = TRUE)
+sd_diff     <- sd(clean_df$longevity_gap, na.rm = TRUE)
+cohen_d_val <- mean_diff / sd_diff
+
+# Extract pure numeric scalars
+val_shap_stat <- as.numeric(shapiro_res$statistic)
+val_shap_p    <- as.numeric(shapiro_res$p.value)
+
+val_t_stat    <- as.numeric(t_out$statistic)
+val_t_p       <- as.numeric(t_out$p.value)
+
+val_wil_stat  <- as.numeric(wilcox_out$statistic)
+val_wil_p     <- as.numeric(wilcox_out$p.value)
+
+val_d_stat    <- as.numeric(cohen_d_val)
+
+# Format p-value strings safely without format.pval length conflicts
+p_shap_str <- ifelse(val_shap_p < 0.001, "< 0.001", sprintf("%.3f", val_shap_p))
+p_t_str    <- ifelse(val_t_p < 0.001, "< 0.001", sprintf("%.3f", val_t_p))
+p_wil_str  <- ifelse(val_wil_p < 0.001, "< 0.001", sprintf("%.3f", val_wil_p))
+
+# Construct RO1 Table
+ro1_df <- data.frame(
+  Test = c(
+    "Shapiro-Wilk (Normality Check)", 
+    "Paired t-test (Parametric)", 
+    "Wilcoxon Signed-Rank (Non-Parametric)", 
+    "Cohen's d (Effect Size)"
+  ),
+  Statistic = c(
+    round(val_shap_stat, 3), 
+    round(val_t_stat, 3), 
+    round(val_wil_stat, 3), 
+    round(val_d_stat, 3)
+  ),
+  P_Value = c(p_shap_str, p_t_str, p_wil_str, "N/A"),
+  Verdict = c(
+    ifelse(val_shap_p < 0.05, "Non-Normal", "Normally Distributed"),
+    "Reject H0, Female LExp > Male LExp (p < 0.001)",
+    "Reject H0, Female LExp > Male LExp (p < 0.001)",
+    ifelse(val_d_stat > 0.8, "Large Effect Size (d > 0.8)", "Moderate Effect Size")
+  ),
+  stringsAsFactors = FALSE
+)
+
+colnames(ro1_df) <- c("Statistical Test", "Test Statistic", "p-value", "Verdict / Decision")
+
+kable(ro1_df, caption = "Table 1: Inferential Testing Summary for Global Longevity Gap (RO1)")
+
+
+# ==========================================
+# 2. RO2: INCOME TIER VARIATION (Kruskal-Wallis)
+# ==========================================
+
+# Base R Kruskal-Wallis Test
+kw_out <- kruskal.test(longevity_gap ~ income_level, data = clean_df)
+
+val_kw_stat <- as.numeric(kw_out$statistic)
+val_kw_df   <- as.numeric(kw_out$parameter)
+val_kw_p    <- as.numeric(kw_out$p.value)
+
+p_kw_str <- ifelse(val_kw_p < 0.0001, "< 0.0001", sprintf("%.4f", val_kw_p))
+
+ro2_df <- data.frame(
+  Objective = "RO2: Income Tier Heterogeneity",
+  Group = "Income Level (4 Tiers)",
+  ChiSquare = round(val_kw_stat, 3),
+  DF = val_kw_df,
+  P_Value = p_kw_str,
+  Verdict = ifelse(
+    val_kw_p < 0.05,
+    paste0("Significant Difference Across Tiers (p = ", p_kw_str, ")"),
+    "No Significant Difference"
+  ),
+  stringsAsFactors = FALSE
+)
+ 
+colnames(ro2_df) <- c("Research Objective", "Grouping Variable", "Chi-Squared (χ²)", "Degrees of Freedom", "p-value", "Verdict")
+
+kable(ro2_df, caption = "Table 2: Kruskal-Wallis Non-Parametric Test Across World Bank Income Tiers (RO2)")
+```
+
+### 3.1 The memes are not lying!
+
+The Shapiro–Wilk test rejects normality (W = 0.960, p \< 0.001), which is why both a parametric and a non-parametric test are reported. Both reject the null of no female advantage: the paired t-test gives t = 38.36, and the Wilcoxon signed-rank test gives V = 20,910. All 204 gaps are positive, so V equals its maximum possible value. The mean gap is 5.19 years (median 5.00), and Cohen's d for the paired differences is 2.69, a very large effect. So it is true that women live longer than men on average, and in every country in this dataset.
+
+The Kruskal–Wallis test shows that the gap is not uniform across World Bank income tiers (χ² = 16.79, 3 degrees of freedom, p = 0.0008). The effect is moderate (η² = 0.069), and Section 4 looks at which tiers differ.
+
+# 4. Female Longevity Gap Across World Bank Income Tiers
+
+```{r vis-income-boxplot, fig.width=9, fig.height=4.5}
+ggplot(clean_df, aes(x = income_level, y = longevity_gap, fill = income_level)) +
+  geom_boxplot(alpha = 0.7, outlier.color = "red") +
+  scale_fill_brewer(palette = "Blues") +
+  theme_minimal() +
+  theme(legend.position = "none") +
+  labs(
+    title = "Female Longevity Gap Across World Bank Income Tiers",
+    x = "Income Classification",
+    y = "Longevity Gap (Years)"
+  )
+```
+
+Red points mark outliers within each tier (more than 1.5 × IQR beyond that tier's own quartiles). This is not the same rule as the global one used in Section 4.1, so the boxplot shows a few more outliers than the six countries flagged there.
+
+```{r}
+clean_df %>%
+  group_by(income_level) %>%
+  summarise(n = n(), median = median(longevity_gap),
+            iqr = IQR(longevity_gap), sd = sd(longevity_gap)) %>%
+  rename(`Income tier` = income_level, N = n, Median = median, IQR = iqr, SD =    sd) %>%
+  kable(digits = 2, caption = "Table 3: Female longevity gap (years) by income    tier")
+
+clean_df %>%
+  kruskal_effsize(longevity_gap ~ income_level) %>%
+  select(N = n, `Effect size (eta squared)` = effsize, Magnitude = magnitude)%>%
+  kable(digits = 3, caption = "Table 4: Kruskal–Wallis effect size")
+```
+
+The female longevity advantage differs across World Bank income tiers (Kruskal–Wallis p = 0.0008), but it does not rise steadily with income. Upper-middle-income countries have the largest median gap (5.61 years), significantly larger than low-income (4.17) and lower-middle-income countries (4.48) in post-hoc Dunn tests (Holm-adjusted p = 0.004 and 0.005), and larger than high-income countries (4.80) by a borderline margin (p = 0.04, rising to 0.08 when countries without GDP data are added back). The other three tiers do not differ significantly from one another. The effect is moderate (η² = 0.069, about 7% of the variation in ranks), and the spread of the gap within tiers is similar (standard deviations of 1.39 to 1.99 years), with no tier clearly more variable. All six pairwise comparisons are shown in the table below.
+
+```{r}
+clean_df %>%
+  dunn_test(longevity_gap ~ income_level, p.adjust.method = "holm") %>%
+  select(`Group 1` = group1, `Group 2` = group2, n1, n2, Statistic = statistic,
+         p, `Adjusted p` = p.adj, Significance = p.adj.signif) %>%
+  kable(digits = 4, caption = "Table 5: Dunn's post-hoc comparisons across income tiers (Holm-adjusted)")
+```
+
+### 4.1 Outliers
+
+```{r density-plot-clean-annotations, message=FALSE, warning=FALSE, fig.width=10, fig.height=6}
+
+# Define explicit contextual benchmark countries
+target_anchors <- c("India", "Pakistan", "United States", "Japan", "Nigeria")
+
+# Select top 4 upper-tail extremes, top 2 lower-tail extremes, plus target benchmarks
+annotated_countries <- clean_df %>%
+  filter(!is.na(longevity_gap)) %>%
+  mutate(
+    rank_high = min_rank(desc(longevity_gap)),
+    rank_low  = min_rank(longevity_gap)
+  ) %>%
+  filter(
+    rank_high <= 4 | 
+      rank_low <= 2 | 
+      country %in% target_anchors
+  ) %>%
+  distinct(country, .keep_all = TRUE)
+
+# Render Clean Kernel Density Plot
+ggplot(clean_df, aes(x = longevity_gap)) +
+  # Smooth Kernel Density Surface
+  geom_density(fill = "#2b5c8f", alpha = 0.35, color = "#1a365d", size = 0.8) +
+  
+  # Discrete Axis Ticks for Annotated Countries (Replaces large points)
+  geom_rug(
+    data = annotated_countries, 
+    aes(x = longevity_gap), 
+    sides = "b", 
+    color = "#1a365d", 
+    size = 0.8, 
+    length = unit(0.03, "npc")
+  ) +
+  
+  # Mean & Median Vertical Guidelines
+  geom_vline(aes(xintercept = mean(longevity_gap, na.rm = TRUE)), 
+             color = "#c53030", linetype = "dashed", size = 0.6) +
+  geom_vline(aes(xintercept = median(longevity_gap, na.rm = TRUE)), 
+             color = "#2b6cb0", linetype = "dotted", size = 0.7) +
+  
+  # Repelled Callout Labels
+  geom_text_repel(
+    data = annotated_countries,
+    aes(x = longevity_gap, y = 0, label = paste0(country, "\n(", round(longevity_gap, 1), " yrs)")),
+    direction = "both",
+    nudge_y = 0.08,
+    box.padding = 0.5,
+    point.padding = 0.3,
+    segment.color = "#718096",
+    segment.size = 0.4,
+    segment.curvature = -0.1,
+    size = 3.2,
+    lineheight = 0.85,
+    max.overlaps = Inf
+  ) +
+  
+  # Axis Scaling & Labeling
+  scale_x_continuous(breaks = seq(-2, 14, by = 2)) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.25))) +
+  labs(
+    title = "Global Distribution of the Female Longevity Advantage",
+    subtitle = "Kernel density estimate with key regional anchors and tail benchmarks",
+    x = "Longevity Gap (Female - Male Life Expectancy in Years)",
+    y = "Density"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold", size = 14),
+    panel.grid.minor = element_blank(),
+    panel.grid.major.x = element_line(color = "#e2e8f0")
+  )
+```
+
+```{r identify-distribution-outliers, message=FALSE, warning=FALSE}
+# ==========================================
+# 1. STATISTICAL OUTLIER DETECTION (IQR & Z-SCORE)
+# ==========================================
+
+# Calculate Distribution Summary Metrics
+q1   <- quantile(clean_df$longevity_gap, 0.25, na.rm = TRUE)
+q3   <- quantile(clean_df$longevity_gap, 0.75, na.rm = TRUE)
+iqr  <- q3 - q1
+
+mean_gap <- mean(clean_df$longevity_gap, na.rm = TRUE)
+sd_gap   <- sd(clean_df$longevity_gap, na.rm = TRUE)
+
+# Define IQR Thresholds (Tukey's Rule)
+lower_iqr_bound <- q1 - 1.5 * iqr
+upper_iqr_bound <- q3 + 1.5 * iqr
+
+# Add Outlier Classifications to Dataset
+outliers_df <- clean_df %>%
+  filter(!is.na(longevity_gap)) %>%
+  mutate(
+    z_score = (longevity_gap - mean_gap) / sd_gap,
+    outlier_type = case_when(
+      longevity_gap > upper_iqr_bound ~ "Upper Tail Outlier (High Female Advantage)",
+      longevity_gap < lower_iqr_bound ~ "Lower Tail Outlier (Smallest Gap)",
+      TRUE ~ "Normal Range"
+    )
+  )
+
+# ==========================================
+# 2. EXTRACT OUTLIERS
+# ==========================================
+
+
+upper_outliers <- outliers_df %>%
+  filter(outlier_type == "Upper Tail Outlier (High Female Advantage)") %>%
+  arrange(desc(longevity_gap)) %>%
+  select(
+    Country = country, 
+    `Income Group` = income_level, 
+    `Female LExp` = female_lexp, 
+    `Male LExp` = male_lexp, 
+    `Longevity Gap (yrs)` = longevity_gap, 
+    `Z-Score` = z_score
+  )
+
+lower_outliers <- outliers_df %>%
+  filter(outlier_type == "Lower Tail Outlier (Smallest Gap)") %>%
+  arrange(longevity_gap) %>%
+  select(
+    Country = country, 
+    `Income Group` = income_level, 
+    `Female LExp` = female_lexp, 
+    `Male LExp` = male_lexp, 
+    `Longevity Gap (yrs)` = longevity_gap, 
+    `Z-Score` = z_score
+  )
+
+# Format & Print Output Tables
+upper_outliers %>%
+  mutate(
+    `Female LExp` = round(`Female LExp`, 1),
+    `Male LExp` = round(`Male LExp`, 1),
+    `Longevity Gap (yrs)` = round(`Longevity Gap (yrs)`, 2),
+    `Z-Score` = round(`Z-Score`, 2)
+  ) %>%
+  kable(caption = "Table 6A: Upper-Tail Outliers")
+
+lower_outliers %>%
+  mutate(
+    `Female LExp` = round(`Female LExp`, 1),
+    `Male LExp` = round(`Male LExp`, 1),
+    `Longevity Gap (yrs)` = round(`Longevity Gap (yrs)`, 2),
+    `Z-Score` = round(`Z-Score`, 2)
+  ) %>%
+  kable(caption = "Table 6B: Lower-Tail Outliers")
+flagged <- outliers_df %>%
+  filter(outlier_type != "Normal Range")
+```
+
+Tukey's 1.5 × IQR rule flags six of the 204 countries. Four are in the upper tail: Ukraine (13.3 years), West Bank and Gaza (11.8), the Russian Federation (10.7) and Latvia (10.1). Two are in the lower tail: Togo (0.4) and Nigeria (0.6). The extremes are not concentrated in one income tier: they come from the lower-middle, upper-middle and high-income groups. The 2023 figures for West Bank and Gaza, Ukraine and Russia fall in years affected by war, which may contribute to their large gaps. In Ukraine and Russia, however, the gap was already around 10 years in 2022, so the war is unlikely to be the whole explanation. Removing all six countries changes the mean gap only from 5.19 to 5.11 years and leaves the income-tier result essentially unchanged (see section 4.2).
+
+### 4.2 Sensitivity to the Flagged Countries
+
+To check that the results do not depend on a few extreme countries, the key statistics were recomputed without the six flagged countries (198 remain). The mean gap moves from 5.19 to 5.11 years and the median from 5.00 to 4.98. Both paired tests remain overwhelmingly significant (paired t-test p = 2.9e-95 in the full sample and 1.5e-102 without the six; Wilcoxon p = 1.6e-35 and 1.5e-34). The Kruskal–Wallis test across income tiers also remains significant (χ² = 16.8, p = 0.0008, against χ² = 16.3, p = 0.0010), and the tier medians keep the same order, with upper-middle-income countries highest (5.61 and 5.57 years).
+
+```{r}
+sens_df <- clean_df %>% filter(!iso3c %in% flagged$iso3c)
+
+summarise_sample <- function(df) {
+  tibble(
+    n          = nrow(df),
+    mean_gap   = mean(df$longevity_gap),
+    median_gap = median(df$longevity_gap),
+    sd_gap     = sd(df$longevity_gap),
+    t_p        = t.test(df$female_lexp, df$male_lexp, paired = TRUE, alternative = "greater")$p.value,
+    wilcox_p   = wilcox.test(df$female_lexp, df$male_lexp, paired = TRUE, alternative = "greater")$p.value,
+    kw_chisq   = unname(kruskal.test(longevity_gap ~ income_level, data = df)$statistic),
+    kw_p       = kruskal.test(longevity_gap ~ income_level, data = df)$p.value
+  )
+}
+
+bind_rows(`Full sample` = summarise_sample(clean_df),
+          `Without the six flagged` = summarise_sample(sens_df), .id = "Sample") %>%
+  mutate(across(c(t_p, wilcox_p, kw_p), ~ formatC(.x, format = "e", digits = 2))) %>%
+  rename(N = n, Mean = mean_gap, Median = median_gap, SD = sd_gap,
+         `Paired t-test p` = t_p, `Wilcoxon p` = wilcox_p,
+         `Kruskal-Wallis chi-sq` = kw_chisq, `Kruskal-Wallis p` = kw_p) %>%
+  kable(digits = 2, caption = "Table 7: Key results, full sample vs without the six flagged countries")
+
+tier_full <- clean_df %>% group_by(income_level) %>%
+  summarise(`Median (full)` = median(longevity_gap), `N (full)` = n())
+tier_sens <- sens_df %>% group_by(income_level) %>%
+  summarise(`Median (without six)` = median(longevity_gap), `N (without six)` = n())
+
+left_join(tier_full, tier_sens, by = "income_level") %>%
+  rename(`Income tier` = income_level) %>%
+  kable(digits = 2, caption = "Table 8: Median gap by income tier, full sample vs without the six flagged countries")
+
+```
+
+As a second check, the 13 countries and territories excluded for lacking a 2023 GDP per capita figure were added back (217 in total); all 13 have a World Bank income group. The results are essentially unchanged. The mean gap is 5.20 years and the median 5.01, both paired tests remain overwhelmingly significant (paired t-test p = 7.5e-103; Wilcoxon p = 1.2e-37), and the Kruskal–Wallis test remains significant (χ² = 17.0, p = 0.0007). Upper-middle-income countries still have a larger gap than low-income (Holm-adjusted p = 0.003) and lower-middle-income countries (p = 0.005), and no other pair differs significantly. The comparison with high-income countries is weaker (adjusted p = 0.040 in the main sample and 0.078 here), which is why it is described as borderline.
+
+```{r}
+alt_df <- raw_wb_data %>%
+  filter(!is.na(female_lexp), !is.na(male_lexp)) %>%
+  select(-any_of(c("region", "income", "income_group", "income_level"))) %>%
+  left_join(meta_clean, by = "iso3c") %>%
+  filter(!is.na(region), region != "Aggregates",
+         !is.na(income_level_raw),
+         !income_level_raw %in% c("Aggregates", "Not classified")) %>%
+  mutate(longevity_gap = female_lexp - male_lexp,
+         income_level = factor(income_level_raw,
+                               levels = c("Low income", "Lower middle income", "Upper middle income", "High income")))
+
+summarise_sample(alt_df) %>%
+  mutate(across(c(t_p, wilcox_p, kw_p), ~ formatC(.x, format = "e", digits = 2))) %>%
+  rename(N = n, Mean = mean_gap, Median = median_gap, SD = sd_gap,
+         `Paired t-test p` = t_p, `Wilcoxon p` = wilcox_p,
+         `Kruskal-Wallis chi-sq` = kw_chisq, `Kruskal-Wallis p` = kw_p) %>%
+  kable(digits = 2, caption = "Table 9: Key results with the 13 countries without GDP data added back (217 countries)")
+
+alt_df %>% group_by(income_level) %>%
+  summarise(Median = median(longevity_gap), N = n()) %>%
+  rename(`Income tier` = income_level) %>%
+  kable(digits = 2, caption = "Table 10: Median gap by income tier, 217-country sample")
+
+alt_df %>%
+  filter(!iso3c %in% clean_df$iso3c) %>%
+  select(Country = country, `Income tier` = income_level, `Gap (years)` = longevity_gap) %>%
+  kable(digits = 2, caption = "Table 11: The 13 countries and territories added back")
+```
+
+```{r}
+alt_df %>%
+  dunn_test(longevity_gap ~ income_level, p.adjust.method = "holm") %>%
+  select(`Group 1` = group1, `Group 2` = group2, n1, n2, Statistic = statistic,
+         p, `Adjusted p` = p.adj, Significance = p.adj.signif) %>%
+  kable(digits = 4, caption = "Table 12: Dunn's post-hoc comparisons, 217-country sample (Holm-adjusted)")
+```
+
+# 5. Conclusion
+
+We set out to answer whether women around the world live longer than men, and the data say yes. In all 204 countries in the sample, women's estimated life expectancy in 2023 exceeds men's. The average gap is about 5.2 years (median 5.0), and both the paired t-test and the Wilcoxon signed-rank test reject the null of no female advantage overwhelmingly. So the memes were right about the direction. But the gap is far from uniform: it ranges from 0.4 years in Togo to 13.3 years in Ukraine, with a long tail of countries where it is much wider than usual.
+
+The size of the gap differs across World Bank income tiers (Kruskal–Wallis p = 0.0008), but it does not rise steadily with income. Upper-middle-income countries stand out, with a median gap of 5.6 years against 4.2 to 4.8 in the other tiers, and post-hoc Dunn tests show the other three tiers do not differ from one another. The effect is moderate (η² = 0.069), meaning income tier accounts for about 7% of the variation in the gap. The difference is clear against low and lower-middle income countries and borderline against high-income countries.
+
+Tukey's rule flags six countries as outliers: Ukraine, West Bank and Gaza, the Russian Federation and Latvia at the top, and Togo and Nigeria at the bottom. They span three income tiers, and removing them changes the mean gap only from 5.19 to 5.11 years, so the main results do not depend on them.
+
+These findings describe patterns and do not explain them. They use a single year of UN-based estimates (2023) that are modelled and not directly observed in countries with limited vital registration, they give every country equal weight regardless of population, they use the World Bank's current income classification, and the 2023 figures for West Bank and Gaza, Ukraine and Russia fall in years affected by war. What drives differences in the size of the longevity gap across countries and income tiers, including biology, behaviour, conflict and health systems, is a question for a causal study.
